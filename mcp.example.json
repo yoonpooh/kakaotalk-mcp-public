@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "kakaotalk-mcp": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/kakaotalk-mcp/dist/server.mjs"
+      ]
+    }
+  }
+}

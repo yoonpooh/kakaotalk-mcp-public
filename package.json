@@ -1,0 +1,25 @@
+{
+  "name": "kakaotalk-mcp",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:native && npm run build:js",
+    "build:native": "mkdir -p bin && swiftc -O src/direct-send.swift -o bin/direct-send && clang -O3 -Wno-deprecated-declarations -pthread src/recover_local_id.c -o bin/recover_local_id",
+    "build:js": "./node_modules/esbuild/bin/esbuild src/server.js --bundle --platform=node --target=node22 --format=esm --banner:js='import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);' --outfile=dist/server.mjs",
+    "test": "python3 -m unittest discover -s tests -v",
+    "test:tunnel": "node tests/tunnel.mjs && npm run test:events && node tests/staging.mjs",
+    "test:events": "node tests/events.mjs && node tests/event-folders.mjs && node tests/event-isolation.mjs && node tests/event-cursor-migration.mjs && node tests/message-batch.mjs && node --test tests/sym-message-policy.test.mjs && node tests/event-exclusions.mjs && node tests/local-exclusions.mjs",
+    "test:chat": "node --test tests/chat-tools.test.mjs tests/send-timeout.test.mjs",
+    "test:lint": "node --test tests/repo-hygiene.test.mjs",
+    "check": "npm run build && npm test && npm run test:tunnel && npm run test:chat && npm run test:lint && bin/direct-send --self-test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "description": "Read KakaoTalk chats and attachments, send messages, and receive new-message events."
+}

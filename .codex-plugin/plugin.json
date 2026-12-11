@@ -1,0 +1,26 @@
+{
+  "name": "kakaotalk",
+  "version": "0.2.0",
+  "description": "Read KakaoTalk chats and attachments, send messages, and receive new-message events.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "KakaoTalk",
+    "shortDescription": "Read chats, send messages, receive events.",
+    "longDescription": "Read cached KakaoTalk chats and attachments on this Mac. Send explicitly authorized text, files and photos with the direct send tool. Use Computer Use only when the user explicitly asks for that route. Receive individual messages or conversation batches after five quiet minutes.",
+    "developerName": "Local developer",
+    "category": "Productivity",
+    "capabilities": [
+      "Read"
+    ],
+    "defaultPrompt": [
+      "Summarize my unread KakaoTalk conversations.",
+      "Find work requests in my KakaoTalk messages.",
+      "Show recent messages from a selected KakaoTalk chat.",
+      "Send an AI-labeled message or local attachment to a selected KakaoTalk chat."
+    ]
+  }
+}
