@@ -269,20 +269,24 @@ class DirectSendTests(unittest.TestCase):
         self.assertTrue(replay['replayed'])
 
     def test_destination_freeze_failure_is_durable(self):
-        with patch('native_send.destination',side_effect=PermissionError('private failure')), patch('native_send.subprocess.Popen') as launch:
+        with self.logs() as entries, patch('native_send.destination',side_effect=PermissionError('private failure')), patch('native_send.subprocess.Popen') as launch:
             result = send(self.reader, self.args)
             launch.assert_not_called()
         self.assertEqual(result['state'], 'not_submitted')
         status = execute(self.reader, 'kakao_check_send', self.args)
+        self.assertEqual(status['native_observation']['trace_id'], entries[0]['trace_id'])
+        self.assertEqual(entries[0]['trace_id'], entries[1]['trace_id'])
         self.assertEqual(status['failure']['code'], 'PermissionError')
 
     def test_prepare_cache_failure_is_queryable_and_cannot_be_replayed(self):
-        with patch('outgoing.baseline',side_effect=PermissionError('private failure')), patch('native_send.subprocess.Popen') as launch:
+        with self.logs() as entries, patch('outgoing.baseline',side_effect=PermissionError('private failure')), patch('native_send.subprocess.Popen') as launch:
             result = send(self.reader, self.args)
             status = execute(self.reader, 'kakao_check_send', self.args)
             replay = send(self.reader, self.args)
             launch.assert_not_called()
         self.assertEqual(result['state'], 'not_submitted')
+        self.assertEqual(status['native_observation']['trace_id'], entries[0]['trace_id'])
+        self.assertEqual(entries[0]['trace_id'], entries[1]['trace_id'])
         self.assertEqual(status['failure']['code'], 'PermissionError')
         self.assertEqual(status['failure']['stage'], 'prepare_preflight')
         self.assertNotIn('private failure', json.dumps(status))
@@ -649,3 +653,113 @@ class DirectSendTests(unittest.TestCase):
         self.assertEqual(result['error']['stage'],'desktop_access')
         self.assertEqual(helper.call_count,3)
         launch.assert_not_called()
+
+    @contextmanager
+    def logs(self):
+        entries, stream = [], io.StringIO()
+        with patch('sys.stderr', stream):
+            yield entries
+        entries.extend(json.loads(line) for line in stream.getvalue().splitlines())
+
+    def submitted_helper(self, text=None):
+        helper = Helper({'ready': True})
+        def submitted(timeout):
+            self.reader.db.execute("INSERT INTO NTChatMessage VALUES(22,31,0,1,1,?,0,'{}')", (text or self.args['text'],))
+            return json.dumps({'submission_attempted': True, 'action_ok': True, 'input_cleared': True}), None
+        helper.communicate = submitted
+        return helper
+
+    def test_trace_logs_carry_no_ids_text_paths_tokens_or_error_messages(self):
+        self.access.stop()
+        token, path = 'synthetic-lock-token-7f3a', '/private/var/synthetic-helper'
+        unlock = [{'state': 'locked'}, {'state': 'locked'}, {'state': 'unlocked', 'lockToken': token},
+                  RuntimeError('relock failed %s %s %s %s' % (path, token, self.args['room_id'], self.args['text']))]
+        helper = Helper({'submission_attempted': False, 'error': 'no_matching_chat_candidates', 'title': self.args['text'],
+                         'search_stats': {'polls': 3, 'matches': 0, 'title': self.args['text']}})
+        with self.logs() as entries, patch('native_send.sparekey_call', side_effect=unlock), \
+                patch('native_send.subprocess.Popen', return_value=helper), patch('select.select', return_value=([helper.stdout], [], [])):
+            result = send(self.reader, self.args)
+        self.assertEqual(result['state'], 'not_submitted')
+        self.assertEqual([entry['event'] for entry in entries], ['desktop_restore_failure', 'direct_send_result'])
+        stored = Journal('kakaotalk').inspect(self.args['request_id'])[0]['native_observation']
+        self.assertEqual(stored['desktop_restore_error'], {'code': 'RuntimeError'})
+        for entry in entries:
+            self.assertRegex(entry.pop('ts'), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$')
+            line = json.dumps(entry, ensure_ascii=False)
+            for secret in (self.args['request_id'], self.args['room_id'], self.args['text'], token, path, 'relock failed', self.temp.name):
+                self.assertNotIn(secret, line)
+        for secret in (token, path, 'relock failed', self.args['text']):
+            self.assertNotIn(secret, json.dumps(stored, ensure_ascii=False))
+
+    def test_success_with_restore_failure_stays_submitted_and_logs_the_restore_apart(self):
+        self.access.stop()
+        from native_send import DesktopAccessError
+        unlock = [{'state': 'locked'}, {'state': 'locked'}, {'state': 'unlocked', 'lockToken': 'synthetic-token'},
+                  DesktopAccessError('sparekey_lock_failed')]
+        helper = self.submitted_helper()
+        with self.logs() as entries, patch('native_send.sparekey_call', side_effect=unlock), \
+                patch('native_send.subprocess.Popen', return_value=helper), patch('select.select', return_value=([helper.stdout], [], [])):
+            result = send(self.reader, self.args)
+        self.assertEqual((result['state'], result['db_confirmed'], result['error']), ('submitted', True, None))
+        self.assertEqual(result['desktop_restore_error']['reason'], 'sparekey_lock_failed')
+        failure, outcome = entries
+        self.assertEqual((failure['event'], failure['stage'], failure['reason']), ('desktop_restore_failure', 'desktop_restore', 'sparekey_lock_failed'))
+        self.assertEqual(outcome['event'], 'direct_send_result')
+        self.assertEqual((outcome['state'], outcome['submission_attempted'], outcome['db_confirmed']), ('submitted', True, True))
+        self.assertNotIn('error', outcome)
+        self.assertEqual(outcome['restore'], {'unlocked_for_send': True, 'restored_locked': None,
+                                              'error': {'code': 'DesktopAccessError', 'reason': 'sparekey_lock_failed'}})
+        stored = Journal('kakaotalk').inspect(self.args['request_id'])[0]
+        self.assertEqual(stored['state'], 'submitted')
+        self.assertNotIn('failure', stored)
+        self.assertEqual(stored['native_observation']['trace_id'], outcome['trace_id'])
+        self.assertEqual(failure['trace_id'], outcome['trace_id'])
+        self.assertEqual(stored['native_observation']['desktop_restore_error'], {'code': 'DesktopAccessError', 'reason': 'sparekey_lock_failed'})
+
+    def test_no_match_summary_keeps_zero_match_search_counts(self):
+        stats = {'polls': 20, 'tables': 1, 'rows': 4, 'titled_rows': 3, 'matches': 0}
+        helper = Helper({'submission_attempted': False, 'error': 'no_matching_chat_candidates', 'search_stats': stats})
+        with self.logs() as entries, patch('native_send.subprocess.Popen', return_value=helper), \
+                patch('select.select', return_value=([helper.stdout], [], [])):
+            result = send(self.reader, self.args)
+        self.assertEqual(result['state'], 'not_submitted')
+        (outcome,) = entries
+        self.assertEqual(outcome['event'], 'direct_send_result')
+        self.assertEqual((outcome['state'], outcome['submission_attempted'], outcome['db_confirmed']), ('not_submitted', False, False))
+        self.assertEqual(outcome['error'], {'code': 'helper_failure', 'stage': 'helper_preflight', 'reason': 'no_matching_chat_candidates'})
+        self.assertEqual(outcome['search_stats'], stats)
+        stored = Journal('kakaotalk').inspect(self.args['request_id'])[0]['native_observation']
+        self.assertEqual((stored['search_stats'], stored['trace_id']), (stats, outcome['trace_id']))
+
+    def test_each_request_has_its_own_trace_shared_by_nested_diagnostics(self):
+        import native_send
+        def denied_group_signal(process):
+            native_send.diagnose(PermissionError(1, 'denied'), 'helper_group_cleanup')
+            return True
+        helper = Helper({'submission_attempted': False, 'error': 'no_matching_chat_candidates'})
+        second = {**self.args, 'request_id': 'direct-test-002', 'text': '다른 승인 내용'}
+        with self.logs() as entries, patch('native_send.stop_helper', side_effect=denied_group_signal):
+            with patch('native_send.subprocess.Popen', return_value=helper), patch('select.select', return_value=([helper.stdout], [], [])):
+                send(self.reader, self.args)
+            with patch('native_send.subprocess.Popen', side_effect=PermissionError('no helper')):
+                send(self.reader, second)
+        self.assertEqual([(entry['event'], entry.get('stage')) for entry in entries],
+                         [('direct_send_failure', 'helper_group_cleanup'), ('direct_send_result', None),
+                          ('direct_send_failure', 'helper_spawn'), ('direct_send_result', None)])
+        first, later = {entry['trace_id'] for entry in entries[:2]}, {entry['trace_id'] for entry in entries[2:]}
+        self.assertEqual((len(first), len(later)), (1, 1))
+        self.assertNotEqual(first, later)
+        for trace in first | later:
+            self.assertRegex(trace, r'^[0-9a-f]{32}$')
+        self.assertIsNone(native_send.SEND_TRACE_ID.get())
+        self.assertEqual(Journal('kakaotalk').inspect(self.args['request_id'])[0]['native_observation']['trace_id'], first.pop())
+
+    def test_logging_failure_never_changes_the_send(self):
+        class Broken:
+            def write(self, _): raise OSError('stderr closed')
+            def flush(self): raise OSError('stderr closed')
+        helper = self.submitted_helper()
+        with patch('sys.stderr', Broken()), patch('native_send.result_log_fields', side_effect=RuntimeError('summary failed')), \
+                patch('native_send.subprocess.Popen', return_value=helper), patch('select.select', return_value=([helper.stdout], [], [])):
+            result = send(self.reader, self.args)
+        self.assertEqual((result['state'], result['db_confirmed']), ('submitted', True))

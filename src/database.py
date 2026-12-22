@@ -97,12 +97,16 @@ def _copy_snapshot_file(source, target):
     shutil.copyfile(source, target)
 
 
+def source_state(source):
+    return [fingerprint(p) for p in (source, Path(str(source) + '-wal'))]
+
+
 def snapshot(source, folder):
     # Check both files around each attempt because the app can write between clones.
     sources = [source, Path(str(source) + '-wal')]
     dest = folder / 'chat.db'
     for _ in range(3):
-        before = [fingerprint(p) for p in sources]
+        before = source_state(source)
         if before[0] is None:
             raise FileNotFoundError('Local database is unavailable')
         for p, stat, suffix in zip(sources, before, ['', '-wal']):
@@ -116,9 +120,80 @@ def snapshot(source, folder):
             elif target.exists():
                 target.unlink()
         else:
-            if before == [fingerprint(p) for p in sources]:
+            if before == source_state(source):
                 return dest
     raise RuntimeError('Database changed during all snapshot attempts')
+
+
+SNAPSHOT_PREFIX = 'kakaotalk-read-'
+LEGACY_SNAPSHOT_AGE = 3600
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def sweep_snapshots(root):
+    """Remove snapshot folders whose owning process is gone. Killed workers never run their cleanup."""
+    now = time.time()
+    for folder in Path(root).glob(SNAPSHOT_PREFIX + '*'):
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        owner = re.fullmatch(re.escape(SNAPSHOT_PREFIX) + r'(\d+)-.+', folder.name)
+        try:
+            if owner:
+                stale = int(owner.group(1)) != os.getpid() and not _pid_alive(int(owner.group(1)))
+            else:
+                # Older workers made one short-lived folder per call without an owner in the name.
+                stale = now - folder.stat().st_mtime > LEGACY_SNAPSHOT_AGE
+        except (OSError, ValueError):
+            continue
+        if stale:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+class SnapshotCache:
+    """One private snapshot and open Reader per process, replaced only when the source files change.
+
+    Opening the encrypted database derives the key with PBKDF2, which dominated CPU when every call reopened it.
+    """
+
+    def __init__(self, root=None):
+        self.root = Path(root or tempfile.gettempdir())
+        self.swept = False
+        self.current = None
+
+    def reader(self, source, key):
+        state = source_state(source)
+        if self.current is not None and self.current[:3] == (source, key, state):
+            return self.current[4]
+        self.close()
+        if not self.swept:
+            sweep_snapshots(self.root)
+            self.swept = True
+        folder = Path(tempfile.mkdtemp(prefix=f'{SNAPSHOT_PREFIX}{os.getpid()}-', dir=self.root))
+        try:
+            # State read before the snapshot is never newer than the copy, so a change forces a refresh.
+            reader = Reader(snapshot(source, folder), key)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        self.current = (source, key, state, folder, reader)
+        return reader
+
+    def close(self):
+        current, self.current = self.current, None
+        if current is not None:
+            try:
+                current[4].close()
+            finally:
+                shutil.rmtree(current[3], ignore_errors=True)
 
 
 class Reader:

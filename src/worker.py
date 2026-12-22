@@ -1,4 +1,5 @@
 """Private stdio worker: cached reads, downloads and local outgoing plans."""
+import atexit
 import contextlib
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -13,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 from image_payload import image_payload, MAX_IMAGE_BYTES, TooLarge
-from database import LIBRARY, Reader, identify, snapshot
+from database import LIBRARY, SnapshotCache, identify
 
 KST = timezone(timedelta(hours=9))
 SCOPE = 'Only messages cached on this Mac. Unsynced or older history may be missing.'
@@ -21,6 +22,8 @@ USER_NAME = "COALESCE(NULLIF(TRIM(u.displayName),''),NULLIF(TRIM(u.friendNickNam
 JOIN = 'FROM NTChatRoom r LEFT JOIN NTUser u ON u.userId=r.directChatMemberUserId AND u.linkId=r.linkId LEFT JOIN NTOpenLink o ON o.linkId=r.linkId AND r.linkId<>0'
 identity = None
 identity_hashes = None
+snapshots = SnapshotCache()
+atexit.register(snapshots.close)
 
 
 class RoomNotFound(ValueError):
@@ -57,6 +60,15 @@ def pair(value):
     if any(x > 9223372036854775807 for x in numbers):
         raise ValueError('ID is out of range')
     return numbers
+
+
+def read_room_pair(value):
+    if isinstance(value, str) and re.fullmatch(r'-[1-9][0-9]{0,18}:(0|[1-9][0-9]{0,18})', value):
+        chat_id, link_id = map(int, value.split(':'))
+        if chat_id < -(2**63) or link_id >= 2**63:
+            raise ValueError('ID is out of range')
+        return chat_id, link_id
+    return pair(value)
 
 
 def timestamp(value):
@@ -154,8 +166,8 @@ def room_rows(reader, where='', values=(), limit=None, offset=0):
     return rows
 
 
-def get_room(reader, room_id):
-    rows = room_rows(reader, 'WHERE r.chatId=? AND r.linkId=?', pair(room_id))
+def get_room(reader, room_id, *, parse_id=pair):
+    rows = room_rows(reader, 'WHERE r.chatId=? AND r.linkId=?', parse_id(room_id))
     if len(rows)!=1:
         raise RoomNotFound('Room not found or ambiguous in the local cache')
     return rows[0]
@@ -247,9 +259,10 @@ def run_query(reader, name, args):
         conditions.append(folder_condition(reader, args))
     room = None
     if args.get('room_id'):
-        room = get_room(reader, args['room_id'])
+        parse_id = read_room_pair if name == 'kakao_read_messages' else pair
+        room = get_room(reader, args['room_id'], parse_id=parse_id)
         conditions.append('m.chatId=? AND r.linkId=?')
-        values.extend(pair(args['room_id']))
+        values.extend((int(room['chatId']), int(room['linkId'])))
     elif name == 'kakao_read_messages':
         raise ValueError('room_id is required')
     if name == 'kakao_search_messages':
@@ -393,20 +406,21 @@ def read_image(reader,args):
 
 def execute(name,args):
     source,key=connection()
-    with tempfile.TemporaryDirectory(prefix='kakaotalk-read-') as temp:
-        reader=Reader(snapshot(source,Path(temp)),key)
-        try:
-            if name == 'kakao_send_message':
-                from native_send import send
-                return send(reader, args)
-            if name in ('kakao_prepare_send', 'kakao_begin_send', 'kakao_check_send', 'kakao_record_send', 'kakao_reconcile_send'):
-                from outgoing import execute as outgoing
-                return outgoing(reader, name, args)
-            if name=='kakao_list_attachments': return list_attachments(reader,args)
-            if name=='kakao_read_image': return read_image(reader,args)
-            return get_attachment(reader,args) if name=='kakao_get_attachment' else run_query(reader,name,args)
-        finally:
-            reader.close()
+    reader=snapshots.reader(source,key)
+    try:
+        if name == 'kakao_send_message':
+            from native_send import send
+            return send(reader, args)
+        if name in ('kakao_prepare_send', 'kakao_begin_send', 'kakao_check_send', 'kakao_record_send', 'kakao_reconcile_send'):
+            from outgoing import execute as outgoing
+            return outgoing(reader, name, args)
+        if name=='kakao_list_attachments': return list_attachments(reader,args)
+        if name=='kakao_read_image': return read_image(reader,args)
+        return get_attachment(reader,args) if name=='kakao_get_attachment' else run_query(reader,name,args)
+    except (RuntimeError, OSError):
+        # A failed read may mean the private copy itself broke, so the next call starts from a fresh one.
+        snapshots.close()
+        raise
 
 
 def main():

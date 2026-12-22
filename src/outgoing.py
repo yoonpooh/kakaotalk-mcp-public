@@ -105,13 +105,23 @@ def history_identity(reader, room):
     return group_room(room) and len(set(listed_members(room) + [int(account(reader))])) < int(room['activeMembersCount'])
 
 
+def history_titles(room):
+    """The primary search term and, for a renamed open chat, its other exact window title."""
+    title = unicodedata.normalize('NFC', room['display_name'])
+    link = unicodedata.normalize('NFC', (room['linkName'] or '').strip())
+    titles = {'title': title}
+    if room['linkId'] != '0' and link and link != title:
+        titles['link_title'] = link
+    return titles
+
+
 def destination(reader, room_id, identity=None):
     """The frozen recipient. Prepared plans and the CUA path keep the member snapshot; the native send passes
     'history' for rooms it verifies by title and room history, whose member counts change during a send."""
     from worker import get_room
     room = get_room(reader, room_id)
     if identity == 'history':
-        return {'room_id': room_id, 'identity': 'history', 'title': unicodedata.normalize('NFC', room['display_name'])}
+        return {'room_id': room_id, 'identity': 'history', **history_titles(room)}
     return {'room_id': room_id, 'member_ids': room.get('member_ids'),
             'member_count': room.get('activeMembersCount')}
 

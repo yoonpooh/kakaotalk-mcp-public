@@ -1,5 +1,7 @@
 """One-call text submission using the existing durable journal and desktop gate."""
 from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
+from datetime import datetime, timezone
 import json
 import os
 import signal
@@ -12,10 +14,11 @@ import time
 import sys
 import traceback
 import unicodedata
+import uuid
 
-from outgoing import account, baseline, cached_members, destination, execute as outgoing, group_room, history_identity, validate_text
+from outgoing import account, baseline, cached_members, destination, execute as outgoing, group_room, history_identity, history_titles, validate_text
 from send_files import file_info
-from send_journal import Journal, file_hash
+from send_journal import LOG_SAFE_WORD, Journal, file_hash, safe_restore_error, safe_search_stats
 from send_parts import attachment_paths, expectation, match_part, part_expectation, part_indices, plan_parts
 
 # Helper waits, sized for direct-send.swift IdentityBudget: up to 8 s main-window recovery, a 10 s check of an
@@ -35,6 +38,8 @@ ATTACHMENT_CONFIRM_FILE_TIMEOUT = 15
 ATTACHMENT_CONFIRM_POLL = 0.5
 # Outcomes that later rows cannot turn into a confirmation.
 FINAL_NOTES = ('multiple_matches', 'photos_sent_separately')
+SEND_TRACE_ID = ContextVar('direct_send_trace', default=None)
+PLAN_STATES = ('prepared', 'attempt_started', 'submitted', 'not_submitted', 'unknown', 'expired')
 
 
 def part_timeouts(part):
@@ -87,17 +92,18 @@ def history_routing(reader, room, room_id, anchors, title_hint):
     if room['name_source'] not in ('chat_name', 'open_link'):
         raise ValueError('room_title_unverifiable')
     # Uniqueness is proven against cached titles, so an app-only title the cache cannot see is no evidence.
-    if title_hint is not None and unicodedata.normalize('NFC', title_hint) != unicodedata.normalize('NFC', room['display_name']):
+    titles = history_titles(room)
+    if title_hint is not None and unicodedata.normalize('NFC', title_hint) != titles['title']:
         raise ValueError('room_title_hint_unsupported_for_large_room')
-    # The helper compares titles by canonical equivalence, so composed and decomposed spellings are one title.
-    title = unicodedata.normalize('NFC', title_hint or room['display_name'])
-    titles = {title, unicodedata.normalize('NFC', room['display_name'])}
+    # A custom display name can hide another room's open-link name.
+    candidates = set(titles.values())
     for row in room_rows(reader):
         if row['chatId'] + ':' + row['linkId'] == room_id:
             continue
         if row['chatId'] == room['chatId']:
             raise ValueError('ambiguous_room_identity')
-        if unicodedata.normalize('NFC', row['display_name']) in titles:
+        if any(unicodedata.normalize('NFC', (row[field] or '').strip()) in candidates
+               for field in ('display_name', 'chatName', 'linkName')):
             raise ValueError('ambiguous_room_title')
     exclusive = exclusive_history(reader, int(room['chatId']), anchors)
     if anchors is not None and exclusive != anchors:
@@ -105,7 +111,7 @@ def history_routing(reader, room, room_id, anchors, title_hint):
     # One coincidental text is not proof; the helper must see two that no other cached chat holds.
     if len(exclusive) < 2:
         raise ValueError('room_identity_evidence_insufficient')
-    return {'title': title, 'room_id': room_id, 'identity': 'history', 'identity_anchors': exclusive}
+    return {**titles, 'room_id': room_id, 'identity': 'history', 'identity_anchors': exclusive}
 
 
 def recipient(reader, room_id, anchors=None, title_hint=None, identity=None):
@@ -239,15 +245,49 @@ def desktop_access():
             detail['desktop_restored_locked'] = restored.get('state') == 'locked'
 
 
-def diagnose(error, stage):
+def log_best_effort(event, fields):
+    try:
+        line = json.dumps({'event': event, 'ts': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+                           'trace_id': SEND_TRACE_ID.get(), **fields()})
+        print(line, file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def loggable(detail):
+    return {key: value for key, value in detail.items() if key in ('code', 'stage', 'errno', 'reason', 'retry_after_seconds')
+            if type(value) in (bool, int, type(None)) or isinstance(value, str) and re.fullmatch(LOG_SAFE_WORD, value)}
+
+
+def diagnose(error, stage, event='direct_send_failure'):
     detail = {'code': type(error).__name__, 'stage': stage, 'errno': getattr(error, 'errno', None)}
     if isinstance(error, ValueError) and re.fullmatch(r'[a-z][a-z0-9_]{0,99}', str(error)):
         detail['reason'] = str(error)
     if isinstance(error, DesktopAccessError):
         detail.update(error.detail)
-    print(json.dumps({'event': 'direct_send_failure', **detail,
-                      'frames': [Path(frame.filename).name + ':' + str(frame.lineno) for frame in traceback.extract_tb(error.__traceback__)]}), file=sys.stderr, flush=True)
+    log_best_effort(event, lambda: {**loggable(detail),
+                        'frames': [Path(frame.filename).name + ':' + str(frame.lineno) for frame in traceback.extract_tb(error.__traceback__)]})
     return detail
+
+
+def result_log_fields(result):
+    flag = lambda value: value if type(value) in (bool, type(None)) else None
+    error = result.get('error') if isinstance(result.get('error'), dict) else {}
+    fields = {'state': result.get('state') if result.get('state') in PLAN_STATES else 'unknown',
+              'submission_attempted': flag(result.get('submission_attempted')),
+              'db_confirmed': flag(result.get('db_confirmed')), 'replayed': result.get('replayed') is True}
+    if error:
+        fields['error'] = {key: error[key] for key in ('code', 'stage', 'reason')
+                           if isinstance(error.get(key), str) and re.fullmatch(LOG_SAFE_WORD, error[key])}
+    if 'desktop_unlocked_for_send' in result or 'desktop_restore_error' in result:
+        fields['restore'] = {'unlocked_for_send': flag(result.get('desktop_unlocked_for_send')),
+                             'restored_locked': flag(result.get('desktop_restored_locked'))}
+        if isinstance(result.get('desktop_restore_error'), dict):
+            fields['restore']['error'] = safe_restore_error(result['desktop_restore_error'])
+    stats = safe_search_stats(result.get('search_stats'))
+    if stats:
+        fields['search_stats'] = stats
+    return fields
 
 
 def stop_helper(process):
@@ -297,6 +337,16 @@ def confirm_part(chat, account_id, watermark, expected, timeout):
 
 
 def send(reader, args):
+    scope = SEND_TRACE_ID.set(uuid.uuid4().hex)
+    try:
+        result = submit(reader, args)
+        log_best_effort('direct_send_result', lambda: result_log_fields(result))
+        return result
+    finally:
+        SEND_TRACE_ID.reset(scope)
+
+
+def submit(reader, args):
     if args.get('user_authorized') is not True:
         raise ValueError('explicit_user_authorization_required')
     paths = attachment_paths(args)
@@ -337,7 +387,8 @@ def send(reader, args):
             return response(plan, replayed=True)
         recorded = journal.record(args['request_id'], plan['prepare_token'], 'not_submitted',
             {'ui_session_closed': True, 'recipient_fingerprint': plan['recipient_fingerprint'],
-             'submission_attempted':False}, allow_prepared=True, cleanup=False, failure=error, prepared_only=True)
+             'submission_attempted': False, 'native_observation': {'trace_id': SEND_TRACE_ID.get(), 'submission_attempted': False}},
+            allow_prepared=True, cleanup=False, failure=error, prepared_only=True)
         return response(recorded, submission_attempted=False, desktop_gate_owned=recorded['desktop_gate_owned'], desktop_busy=recorded['desktop_busy'])
     if plan['state'] != 'prepared':
         return response(plan, replayed=True)
@@ -356,7 +407,8 @@ def send(reader, args):
         error = diagnose(failure, 'prepare_preflight')
         recorded = journal.record(args['request_id'], plan['prepare_token'], 'not_submitted',
             {'ui_session_closed': True, 'recipient_fingerprint': plan['recipient_fingerprint'],
-             'submission_attempted': False}, allow_prepared=True, cleanup=False, failure=error, prepared_only=True)
+             'submission_attempted': False, 'native_observation': {'trace_id': SEND_TRACE_ID.get(), 'submission_attempted': False}},
+            allow_prepared=True, cleanup=False, failure=error, prepared_only=True)
         return response(recorded, submission_attempted=False, desktop_gate_owned=recorded['desktop_gate_owned'], desktop_busy=recorded['desktop_busy'], error=error)
     from worker import pair
     def revalidate(_):
@@ -402,6 +454,9 @@ def send(reader, args):
             raise TimeoutError('direct_send_preflight_timeout')
         ready = json.loads(process.stdout.readline())
         answered = True
+        stats = safe_search_stats(ready.get('search_stats'))
+        if stats:
+            action['search_stats'] = stats
         if ready.get('ready') is not True:
             action.update({key: value for key, value in ready.items() if key in ('identity_check',)})
             # The helper cannot submit before this process writes the submit command.
@@ -512,7 +567,7 @@ def send(reader, args):
         try:
             access.close()
         except Exception as failure:
-            action['desktop_restore_error'] = diagnose(failure, 'desktop_restore')
+            action['desktop_restore_error'] = diagnose(failure, 'desktop_restore', 'desktop_restore_failure')
     if parts:
         for number, part in enumerate(parts):
             if part['state'] == 'attempting':
@@ -534,6 +589,7 @@ def send(reader, args):
         {'ui_session_closed': True, 'recipient_fingerprint': plan['recipient_fingerprint'],
          'recipient_matches': confirmed, 'content_matches': confirmed, 'pending_or_failed': False,
          'matching_attempts': 1 if confirmed else 0, 'submission_attempted': attempted,
-         'native_observation': {**action, 'submission_attempted': attempted, 'db_confirmed': confirmed}}, allow_prepared=True, cleanup=False,
+         'native_observation': {**action, 'submission_attempted': attempted, 'db_confirmed': confirmed, 'trace_id': SEND_TRACE_ID.get()}},
+        allow_prepared=True, cleanup=False,
         failure=error, prepared_only=not claimed, parts=parts)
     return response(recorded, desktop_gate_owned=recorded['desktop_gate_owned'], desktop_busy=recorded['desktop_busy'], submission_attempted=attempted, db_confirmed=confirmed, error=error, **action)
