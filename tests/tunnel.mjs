@@ -5,11 +5,11 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const directory=mkdtempSync(join(tmpdir(),'kakao-tunnel-test-'));
-const bundle=join(directory,'dist','server.mjs');
+const bundle=join(directory,'bin','kakaotalk-mcp');
 const calls=join(directory,'mock-worker-calls.jsonl');
-mkdirSync(join(directory,'dist'));
+mkdirSync(join(directory,'bin'));
 mkdirSync(join(directory,'src'));
-copyFileSync(new URL('../dist/server.mjs',import.meta.url),bundle);
+copyFileSync(new URL('../bin/kakaotalk-mcp',import.meta.url),bundle);
 writeFileSync(join(directory,'src','worker.py'),`import json
 from pathlib import Path
 import sys
@@ -25,9 +25,8 @@ for line in sys.stdin:
         print(json.dumps({'id': request['id'], 'error': 'Unexpected worker call'}), flush=True)
 `);
 // Isolate default event storage without touching the installed plugin database.
-const preload='data:text/javascript,'+encodeURIComponent(`import os from 'node:os'; import {syncBuiltinESMExports} from 'node:module'; os.homedir=()=>${JSON.stringify(directory)}; syncBuiltinESMExports();`);
-const child=spawn(process.execPath,['--import',preload,bundle,'--tunnel'],{
- env: {...process.env,KAKAOTALK_STATE_DIR:directory},
+const child=spawn(bundle,['--tunnel'],{
+ env: {HOME:directory,PATH:'/usr/bin:/bin',KAKAOTALK_STATE_DIR:directory},
 });
 let id=0; const pending=new Map();
 createInterface({input:child.stdout}).on('line',line=>{const r=JSON.parse(line);pending.get(r.id)?.(r);pending.delete(r.id)});

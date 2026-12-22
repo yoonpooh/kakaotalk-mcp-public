@@ -1,0 +1,801 @@
+[
+ {
+  "name": "list_chat_rooms",
+  "title": "List Chat Rooms",
+  "description": "List cached conversations. Continue next_cursor until has_more is false.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "cursor": {
+     "description": "Opaque next_cursor returned for this exact tool and filters.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 4096
+    },
+    "folder_id": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "unread_only": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "boolean"
+    },
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "list_chat_messages",
+  "title": "List Chat Messages",
+  "description": "Read cached messages in a selected room, newest first. Continue next_cursor until has_more is false.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "cursor": {
+     "description": "Opaque next_cursor returned for this exact tool and filters.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 4096
+    },
+    "folder_id": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "unread_only": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "boolean"
+    },
+    "since": {
+     "description": "KakaoTalk only: inclusive KST date.",
+     "type": "string",
+     "format": "date",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "until": {
+     "description": "KakaoTalk only: inclusive KST date.",
+     "type": "string",
+     "format": "date",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    }
+   },
+   "required": [
+    "room_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "search_chat_messages",
+  "title": "Search Chat Messages",
+  "description": "Search cached message text literally. Continue next_cursor even after an empty page while has_more is true.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "limit": {
+     "default": 50,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "cursor": {
+     "description": "Opaque next_cursor returned for this exact tool and filters.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 4096
+    },
+    "folder_id": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "unread_only": {
+     "description": "KakaoTalk only; Messages returns unsupported_filter.",
+     "type": "boolean"
+    },
+    "since": {
+     "description": "KakaoTalk only: inclusive KST date.",
+     "type": "string",
+     "format": "date",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "until": {
+     "description": "KakaoTalk only: inclusive KST date.",
+     "type": "string",
+     "format": "date",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "get_chat_message",
+  "title": "Get Chat Message",
+  "description": "Read one exact cached message in its selected room.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "message_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    }
+   },
+   "required": [
+    "room_id",
+    "message_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "list_message_attachments",
+  "title": "List Message Attachments",
+  "description": "List attachment IDs belonging to one exact message. Use read_image for visual analysis; a local path alone is not an image input.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "message_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    }
+   },
+   "required": [
+    "room_id",
+    "message_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "read_image",
+  "title": "Read Image",
+  "description": "Return actual PNG, JPEG, GIF or WebP image bytes as MCP image content for AI vision, up to 7 MiB. Never infer contents from nearby text. Uses already-downloaded Messages files or downloads the selected Kakao photo. Client vision/display support must be verified separately.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "message_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "attachment_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    }
+   },
+   "required": [
+    "room_id",
+    "message_id",
+    "attachment_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": true
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "download_attachment",
+  "title": "Download Attachment",
+  "description": "Return a private Mac path and metadata for one selected attachment, up to 100 MiB. This does not attach the file to a cloud chat. Use read_image for AI vision.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "room_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "message_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    },
+    "attachment_id": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 512,
+     "description": "Exact identifier returned by this connection; never infer it."
+    }
+   },
+   "required": [
+    "room_id",
+    "message_id",
+    "attachment_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": true
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "reconcile_message_send",
+  "title": "Reconcile Message Send",
+  "description": "Reconcile one closed unknown intent as not_submitted using an operator-provisioned, exact-scope explicit user confirmation receipt. Never sends, opens the app, resets an active gate or automatically resolves uncertainty. Cache absence alone is insufficient. Writes an atomic audit record; unknowns without a matching receipt remain blocked. The host must record the real user statement locally before calling.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$",
+     "description": "Unique ID for one requested send; reuse on interruption or retry. A begun attempt cannot be claimed twice."
+    },
+    "confirmation_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    }
+   },
+   "required": [
+    "request_id",
+    "confirmation_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "send_message",
+  "title": "Send Message",
+  "description": "Send explicitly user-authorized text, files or photos, and an optional caption in one call through macOS Accessibility; no Computer Use thread. Pass 1 to 10 files in order as attachment_paths. After re-verifying the room, two or more consecutive photos are pasted and sent together as one bundled photo message, every other file as its own message, then the caption; KakaoTalk decides whether a file appears as a photo. The send stops at the first part not confirmed in the cache and later parts stay pending; check every parts entry. Verify the actual room (full participants, or for group and open chats whose cache lists only some members, a unique title plus at least two room-exclusive texts in the open window; member-count changes are ignored), preserve drafts, and submit at most once per request_id. Reuse the exact ID and content; never automatically repeat an unknown outcome. Requires Accessibility permission on the connected Mac. A fresh explicitly authorized request_id can retry a confirmed not_submitted intent in one call; its repeat_of link is recorded automatically. Repeating a submitted intent requires explicit repeat_of. Unknown outcomes cannot be bypassed. Locked Macs use the existing authorized Sparekey helper and are relocked afterward; unavailable unlock is a clear not_submitted failure. Opening the chat may mark it read. If the user named the room by an app-only title that differs from its list_chat_rooms name, pass that exact title as room_title_hint with the resolved room_id.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$",
+     "description": "Unique ID for one requested send; reuse on interruption or retry. A begun attempt cannot be claimed twice."
+    },
+    "room_id": {
+     "type": "string",
+     "pattern": "^\\d+:\\d+$",
+     "description": "Exact room ID returned by list_chat_rooms; never infer or guess it."
+    },
+    "text": {
+     "description": "Exact message text, or with attachment_paths an optional caption sent after the files as its own message.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 9900
+    },
+    "attachment_paths": {
+     "description": "Absolute local paths of 1 to 10 user-selected files or photos on this Mac, each up to 100 MiB, sent in this order. One file is a one-element array. For bytes from the conversation, use the paths returned by prepare_chat_attachment.",
+     "minItems": 1,
+     "maxItems": 10,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 4096,
+      "pattern": "^\\/"
+     }
+    },
+    "user_authorized": {
+     "type": "boolean",
+     "const": true
+    },
+    "repeat_of": {
+     "description": "Only for a new explicit user request to deliberately repeat a known submitted/not-submitted attempt. Exact prior canonical request_id. Never bypass an unknown outcome.",
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    },
+    "room_title_hint": {
+     "description": "Exact KakaoTalk title supplied by the user when it differs from the list_chat_rooms name. Pass it with the independently resolved room_id. The window must show room-exclusive cached history, plus the full participant list when the cache has it, before submission. Omit for self chat.",
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100,
+     "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"
+    }
+   },
+   "required": [
+    "request_id",
+    "room_id",
+    "user_authorized"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": true
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "prepare_message_send",
+  "title": "Prepare Message Send",
+  "description": "Prepare an immutable local text/file/photo intent for a Computer Use send the user explicitly asked for; never opens an app or sends. For a new direct send of text, files or photos, use send_message. If send_message is missing, report the connector catalog mismatch and stop before preparation. Prepared sends use a host-verified dedicated same-Mac Codex Computer Use thread gpt-6-luna / low. Preserve exact text; captionless attachments have no text step. Reuse request_id and source authorization_id across handoffs. Existing explicit user send authorization suffices when recipient/content are clear. Never auto-reply or retry an uncertain send. Follow this plugin sending skill. New plans default to no marker; label=true only when explicitly requested. Legacy prepared bodies remain frozen.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$",
+     "description": "Stable identifier for one user send intent. Reuse after interruption; another ID cannot bypass deduplication."
+    },
+    "authorization_id": {
+     "description": "Stable source user-message/request ID, shared across executor handoffs. Omit only for legacy clients; defaults to request_id. Never log private message text as an identifier.",
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_:-]{8,200}$"
+    },
+    "repeat_of": {
+     "description": "Only for a new explicit user request to deliberately repeat a known submitted/not-submitted attempt. Exact prior canonical request_id. Never bypass an unknown outcome.",
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    },
+    "room_id": {
+     "type": "string",
+     "pattern": "^\\d+:\\d+$",
+     "description": "Exact room ID returned by list_chat_rooms; never infer or guess it."
+    },
+    "kind": {
+     "default": "text",
+     "type": "string",
+     "enum": [
+      "text",
+      "file",
+      "photo"
+     ]
+    },
+    "text": {
+     "default": "",
+     "type": "string",
+     "maxLength": 9900
+    },
+    "path": {
+     "type": "string",
+     "maxLength": 4096
+    },
+    "label": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "request_id",
+    "room_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "begin_message_send",
+  "title": "Begin Message Send",
+  "description": "Claim one durable attempt and the shared same-Mac desktop gate BEFORE any sending-session UI navigation. Revalidates frozen recipient, file and expiry; rejects duplicate claims across IDs/processes/plugins. Never opens an app or sends. Host must verify dedicated Codex CUA gpt-6-luna / low settings; schema attestations do not prove runtime settings.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    },
+    "prepare_token": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "Exact opaque token from prepare_message_send; do not log it."
+    },
+    "recipient_fingerprint": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "Exact recipient fingerprint from preparation; recheck actual UI participants before submission."
+    },
+    "executor": {
+     "type": "object",
+     "properties": {
+      "thread_id": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9_:-]{8,200}$"
+      },
+      "model": {
+       "type": "string",
+       "const": "gpt-6-luna"
+      },
+      "reasoning": {
+       "type": "string",
+       "const": "low"
+      },
+      "service_tier": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 80
+      },
+      "settings_verified": {
+       "type": "boolean",
+       "const": true
+      },
+      "same_mac_verified": {
+       "type": "boolean",
+       "const": true
+      }
+     },
+     "required": [
+      "thread_id",
+      "model",
+      "reasoning",
+      "settings_verified",
+      "same_mac_verified"
+     ],
+     "description": "Host attestation after creating/verifying the dedicated same-Mac Codex CUA thread. The MCP cannot validate its actual model/settings or launch it. Do not fabricate support; omit service_tier when the host does not expose it."
+    }
+   },
+   "required": [
+    "request_id",
+    "prepare_token",
+    "recipient_fingerprint",
+    "executor"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "get_message_send_status",
+  "title": "Get Message Send Status",
+  "description": "Read a send intent and cached outgoing candidates. Preparation/claim/cache matches are not delivery or read receipts. Never retries; inspect the exact UI and preserve drafts. A busy gate requires reconciliation, not reset.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$",
+     "description": "Unique ID for one requested send; reuse on interruption or retry. A begun attempt cannot be claimed twice."
+    }
+   },
+   "required": [
+    "request_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "record_message_send_result",
+  "title": "Record Message Send Result",
+  "description": "Record executor-observed UI outcome after stopping its UI session; releases its desktop gate, scrubs stored body/file paths, and keeps keyed deduplication tombstones. Does not send. submitted is not a recipient delivery/read receipt. Missing, mismatched or ambiguous evidence becomes unknown; never automatically retry.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "request_id": {
+     "type": "string",
+     "pattern": "^[A-Za-z0-9_-]{8,100}$"
+    },
+    "prepare_token": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$"
+    },
+    "recipient_fingerprint": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$"
+    },
+    "outcome": {
+     "type": "string",
+     "enum": [
+      "submitted",
+      "not_submitted",
+      "unknown"
+     ]
+    },
+    "ui_session_closed": {
+     "type": "boolean",
+     "const": true,
+     "description": "Executor has stopped all UI actions and will not resume this attempt. Releases cooperative desktop gate."
+    },
+    "recipient_matches": {
+     "type": "boolean"
+    },
+    "content_matches": {
+     "type": "boolean"
+    },
+    "pending_or_failed": {
+     "type": "boolean"
+    },
+    "matching_attempts": {
+     "description": "Indistinguishable complete UI send attempts. submitted requires exactly one, with all requested text/attachments checked.",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100
+    },
+    "submission_attempted": {
+     "description": "not_submitted requires false. Click timeout/uncertainty must be unknown, never false.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "request_id",
+    "prepare_token",
+    "recipient_fingerprint",
+    "outcome",
+    "ui_session_closed"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "get_connection_status",
+  "title": "Get Connection Status",
+  "description": "Get the connected KakaoTalk account and local cache availability without opening the app.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "list_chat_folders",
+  "title": "List Chat Folders",
+  "description": "List custom KakaoTalk chat folders, their IDs, order and cached membership counts. Built-in tabs are excluded.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "prepare_chat_attachment",
+  "title": "Prepare Chat Attachment",
+  "description": "Copy a user-provided photo or file to the connected Mac for an explicitly requested send. Accepts exact base64 file bytes and a matching SHA-256 digest, up to 7 MiB decoded so the whole request fits the tunnel size limit. Returns a local path; pass it in send_message attachment_paths. Does not open the app or send anything; requires actual source-file bytes.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "filename": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 160,
+     "pattern": "^[^/\\\\\\x00-\\x1f]+$",
+     "description": "File name, without directory components."
+    },
+    "content_base64": {
+     "type": "string",
+     "minLength": 4,
+     "maxLength": 9786712,
+     "description": "Base64-encoded bytes of the file explicitly supplied for sending; maximum 7 MiB decoded so the whole request fits the tunnel size limit. Do not invent or reconstruct image bytes."
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "SHA-256 digest of the original file bytes."
+    }
+   },
+   "required": [
+    "filename",
+    "content_base64",
+    "sha256"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ },
+ {
+  "name": "list_recent_events",
+  "title": "List Recent Events",
+  "description": "List recently delivered message events for the connected KakaoTalk account, newest first. Use after an event wake-up if event details are missing. Default last 24 hours, limit 20, maximum 100. Continue with next_cursor as before. Deduplicate by eventId. Does not mark chats read.",
+  "inputSchema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "type": "object",
+   "properties": {
+    "limit": {
+     "default": 20,
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "since": {
+     "type": "string",
+     "format": "date-time",
+     "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    },
+    "before": {
+     "description": "next_cursor from the previous page. Continues older events within that first page's since window.",
+     "type": "string",
+     "maxLength": 160,
+     "pattern": "^1\\.(-?\\d{1,16})\\.(\\d{1,16})\\.([0-9a-f]{64})\\.([0-9a-f]{16})$"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "execution": {
+   "taskSupport": "forbidden"
+  }
+ }
+]

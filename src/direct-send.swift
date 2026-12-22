@@ -79,6 +79,7 @@ final class Watchdog {
     private var part: Int?
     private var claimed = false
     private var answered = false
+    private var searchStats: [String: Int]?
     let clock: () -> Date
     init(clock: @escaping () -> Date = Date.init, write: @escaping ([String: Any]) -> Void = output) {
         self.clock = clock
@@ -88,6 +89,11 @@ final class Watchdog {
     func arm(_ phase: String, part: Int? = nil, seconds: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
         (deadline, self.phase, self.part, claimed, answered) = (clock().addingTimeInterval(seconds), phase, part, false, false)
+        searchStats = nil
+    }
+    func observeSearch(_ stats: [String: Int]) {
+        lock.lock(); defer { lock.unlock() }
+        searchStats = stats
     }
     // Each entry point answers a passed limit itself, so neither waits for the watchdog thread's next tick.
     func claim() throws {
@@ -100,8 +106,13 @@ final class Watchdog {
         lock.lock(); defer { lock.unlock() }
         expireLocked()
         guard !answered else { return }
+        answerLocked(value)
+    }
+    private func answerLocked(_ value: [String: Any]) {
         answered = true
-        write(value)
+        var response = value
+        response["search_stats"] = searchStats
+        write(response)
     }
     func check() {
         lock.lock(); defer { lock.unlock() }
@@ -109,8 +120,7 @@ final class Watchdog {
     }
     private func expireLocked() {
         guard let deadline, !claimed, !answered, clock() >= deadline else { return }
-        answered = true
-        write(["submission_attempted": false, "error": "identity_check_deadline",
+        answerLocked(["submission_attempted": false, "error": "identity_check_deadline",
                "identity_check": ["phase": phase, "resolution": "identity_check_deadline"]].merging(part.map { ["part": $0] } ?? [:]) { _, new in new })
     }
     func start() { Thread.detachNewThread { while true { self.check(); Thread.sleep(forTimeInterval: 0.1) } } }
@@ -119,9 +129,62 @@ func matchesRoomIdentity(_ members: [String], _ observed: [String], _ anchors: [
     guard members.sorted() == observed.sorted() else { return false }
     return anchors.isEmpty || anchorsShown(anchors, in: texts, needed: 1)
 }
-func matchesCandidateTitle(_ observed: String, _ title: String, _ members: [String]?) -> Bool {
-    guard let members else { return observed == title }
+func matchesCandidateTitle(_ observed: String, _ title: String, _ members: [String]?, linkTitle: String? = nil) -> Bool {
+    guard let members else { return observed == title || observed == linkTitle }
     return !members.isEmpty && members.allSatisfy { !$0.contains(", ") } && observed.components(separatedBy: ", ").sorted() == members.sorted()
+}
+func isOpenHistoryRoom(_ roomID: String?) -> Bool {
+    guard let roomID, isRoomID(roomID), let link = roomID.split(separator: ":").last,
+          let linkID = Int64(link) else { return false }
+    return linkID > 0
+}
+func matchesSearchRow(_ value: String, openChat: Bool, accepts: (String) -> Bool) -> Bool {
+    // KakaoTalk decorates the search cell, not the window title.
+    if accepts(value) { return true }
+    let prefix = "오픈채팅, "
+    return openChat && value.hasPrefix(prefix) && accepts(String(value.dropFirst(prefix.count)))
+}
+func validatedLinkTitle(_ value: Any?, primary: String, historyRoomID: String?) throws -> String? {
+    guard let value else { return nil }
+    guard let alias = value as? String, !alias.isEmpty, alias != primary,
+          alias == alias.trimmingCharacters(in: .whitespacesAndNewlines),
+          isOpenHistoryRoom(historyRoomID) else { throw NSError(domain: "invalid_room_identity_request", code: 1) }
+    return alias
+}
+struct ChatSearch<Node> {
+    let tables: Int
+    let rows: Int
+    private(set) var titledRows = 0
+    private(set) var matches: [(row: Node, title: String)] = []
+
+    init(_ controls: [Node], children: (Node) -> [Node], role: (Node) -> String, identifier: (Node) -> String,
+         value: (Node) -> String, accepts: (String) -> Bool) {
+        let lists = controls.filter { role($0) == "AXScrollArea" }.flatMap(children).filter { role($0) == "AXTable" }
+        let results = lists.flatMap(children).filter { role($0) == "AXRow" }
+        tables = lists.count
+        rows = results.count
+        for row in results {
+            let titles = children(row).flatMap(children).filter { identifier($0) == "_NS:40" }.map(value).filter { !$0.isEmpty }
+            if !titles.isEmpty { titledRows += 1 }
+            if let title = titles.first(where: accepts) { matches.append((row, title)) }
+        }
+    }
+
+    func failure(history: Bool, polling: Bool = false) -> String? {
+        // A duplicate observed even once is terminal. Empty or incomplete results may still load.
+        if history && matches.count > 1 { return Identity.duplicateTitle.rawValue }
+        if polling { return nil }
+        if tables == 0 { return "chat_search_structure_missing" }
+        if rows == 0 { return "chat_search_timeout" }
+        if titledRows == 0 { return "chat_search_title_missing" }
+        if matches.isEmpty { return "no_matching_chat_candidates" }
+        return matches.count > 10 ? "too_many_chat_candidates" : nil
+    }
+
+    func stats(polls: Int) -> [String: Int] {
+        ["polls": polls, "tables": tables, "rows": rows, "titled_rows": titledRows, "matches": matches.count]
+            .mapValues { min($0, 10000) }
+    }
 }
 struct RoomEvidence {
     var controls: [String]
@@ -439,6 +502,55 @@ if CommandLine.arguments.contains("--self-test") {
     check(classify(RoomEvidence(controls: control, participants: ["wife", "me"], texts: []), pair, []) == .verified, "participants verify a room without peers")
     // Large open chats can lack a complete participant list.
     let large = ["room-B-only", "room-B-second"]
+    let shortTitle = "달빛", linkTitle = "달빛 독서 모임"
+    check((try? validatedLinkTitle(linkTitle, primary: shortTitle, historyRoomID: "77:5")) == linkTitle
+          && (try? validatedLinkTitle(linkTitle, primary: shortTitle, historyRoomID: "77:0")) == nil
+          && (try? validatedLinkTitle(linkTitle, primary: shortTitle, historyRoomID: nil)) == nil
+          && (try? validatedLinkTitle(shortTitle.decomposedStringWithCanonicalMapping, primary: shortTitle, historyRoomID: "77:5")) == nil,
+          "only a distinct open-chat title is allowed on a history request")
+    func exactTitle(_ value: String) -> Bool { matchesCandidateTitle(value, shortTitle, nil, linkTitle: linkTitle) }
+    check(exactTitle(linkTitle) && exactTitle(shortTitle) && exactTitle(linkTitle.decomposedStringWithCanonicalMapping),
+          "exact cached open-link title is a history candidate")
+    check(!exactTitle("달빛 독서") && !exactTitle(linkTitle + " 2") && !matchesCandidateTitle(linkTitle, shortTitle, nil),
+          "no partial match or alias on a single-title request")
+    let namedWindows = [shortTitle, linkTitle, "달빛 독서"].filter(exactTitle)
+    check(historyCandidates(namedWindows) { _ in .verified }.map(\.1) == [.duplicateTitle, .duplicateTitle],
+          "one window under each name is a duplicate")
+    func search(_ names: [String?], historyRoomID: String? = "77:5") -> ChatSearch<Element> {
+        let rows = names.map { name in
+            Element(role: "AXRow", children: [Element(role: "AXCell", children: [
+                Element(role: "AXStaticText", identifier: name == nil ? "_NS:99" : "_NS:40", value: name ?? shortTitle)
+            ])])
+        }
+        let table = Element(role: "AXTable", children: rows)
+        return ChatSearch([Element(role: "AXScrollArea", children: [table])], children: \.children, role: \.role,
+                          identifier: \.identifier, value: \.value) {
+            matchesSearchRow($0, openChat: isOpenHistoryRoom(historyRoomID), accepts: exactTitle)
+        }
+    }
+    let decorated = "오픈채팅, " + shortTitle
+    check(search([decorated], historyRoomID: nil).matches.isEmpty && search([decorated], historyRoomID: "77:0").matches.isEmpty,
+          "ordinary chats do not accept the open chat prefix")
+    check(search([decorated]).matches.count == 1 && search(["오픈채팅, " + linkTitle]).matches.count == 1,
+          "open chat search accepts an exact title after the AX prefix")
+    check(!exactTitle(decorated) && search(["오픈채팅, 달빛 독서", "오픈채팅, " + decorated, "오픈채팅,달빛"]).matches.isEmpty,
+          "window titles stay exact and malformed or repeated search prefixes fail")
+    check(search([decorated, shortTitle]).failure(history: true, polling: true) == "duplicate_title_window",
+          "decorated and plain search rows cannot both identify one room")
+    let onlyLink = search([linkTitle, "달빛 독서"])
+    check(onlyLink.matches.map(\.title) == [linkTitle] && onlyLink.failure(history: true) == nil,
+          "primary search can find a row by the exact open-link name")
+    check(search([shortTitle, linkTitle]).failure(history: true, polling: true) == "duplicate_title_window"
+          && search([]).failure(history: true, polling: true) == nil, "a duplicate stops polling, an empty result can still load")
+    check(search(Array(repeating: shortTitle, count: 11)).failure(history: false) == "too_many_chat_candidates",
+          "candidate overflow has a separate reason")
+    let noTables = ChatSearch<Element>([], children: \.children, role: \.role, identifier: \.identifier, value: \.value, accepts: exactTitle)
+    check(noTables.failure(history: true) == "chat_search_structure_missing" && search([]).failure(history: true) == "chat_search_timeout"
+          && search([nil, ""]).failure(history: true) == "chat_search_title_missing"
+          && search(["달빛 독서"]).failure(history: true) == "no_matching_chat_candidates",
+          "no tables, no rows, missing title values and zero exact matches are distinct")
+    check(onlyLink.stats(polls: 3) == ["polls": 3, "tables": 1, "rows": 2, "titled_rows": 2, "matches": 1],
+          "search diagnostics contain only counts")
     let both = ["room-B-only", "room-B-second", "shared"]
     func byHistory(_ controls: [String], _ texts: [String], _ anchors: [String] = large) -> Identity {
         classifyByHistory(RoomEvidence(controls: controls, participants: nil, texts: texts), anchors)
@@ -538,6 +650,14 @@ if CommandLine.arguments.contains("--self-test") {
     var lines: [[String: Any]] = []
     let dog = Watchdog(clock: { now }, write: { lines.append($0) })
     dog.arm("preflight", seconds: IdentityBudget.preflightLimit)
+    let miss = search(["달빛 독서"])
+    dog.observeSearch(miss.stats(polls: 20))
+    dog.respond(["submission_attempted": false, "error": miss.failure(history: true)!])
+    check(lines.count == 1 && lines[0]["error"] as? String == "no_matching_chat_candidates"
+          && lines[0]["search_stats"] as? [String: Int] == miss.stats(polls: 20), "failed search reports its counts")
+    lines = []
+    dog.arm("preflight", seconds: IdentityBudget.preflightLimit)
+    dog.observeSearch(onlyLink.stats(polls: 3))
     now += IdentityBudget.preflightLimit - 1; dog.check()
     check(lines.isEmpty, "the watchdog stays silent before the limit")
     now += 1; dog.check(); dog.check()
@@ -545,6 +665,7 @@ if CommandLine.arguments.contains("--self-test") {
     check(lines.count == 1 && lines[0]["error"] as? String == "identity_check_deadline" && lines[0]["submission_attempted"] as? Bool == false
           && (lines[0]["identity_check"] as? [String: Any])?["phase"] as? String == "preflight" && (try? dog.claim()) == nil,
           "a check stuck past its limit gets one not-submitted deadline answer, and the helper can no longer answer or claim")
+    check(lines[0]["search_stats"] as? [String: Int] == onlyLink.stats(polls: 3), "deadline keeps the last complete search observation")
     lines = []
     dog.arm("recheck", part: 2, seconds: IdentityBudget.recheckLimit)
     check((try? dog.claim()) != nil, "a submission claimed in time proceeds")
@@ -769,6 +890,7 @@ if CommandLine.arguments.contains("--self-test") {
     check(!matchesRoomIdentity(pair, pair, ["room-A café"], ["room-A cafe\u{301}"]), "canonically equivalent text from another room is not the cached message")
     precondition(!matchesRoomIdentity(["me", "wife"], ["me", "other"], ["room-A-only"], ["room-A-only"]))
     precondition(matchesRoomIdentity(["me"], ["me"], [], []))
+    print("Chat search: exact open-link aliases, duplicates, failure reasons and numeric diagnostics passed")
     print("Room identity: duplicate titles, identical participants, wrong room anchors, participant mismatch, cold-load and slow-round settling passed")
     print("Send button: delayed activation, replacement, ambiguity and timeout passed")
     print("Main window: immediate, delayed after unlock, Window > Friends fallback, ambiguous menu and absent-at-deadline lookup passed")
@@ -801,8 +923,14 @@ do {
     } else {
         try require(args["identity"] == nil && args["members"] is [String], "invalid_room_identity_request")
     }
+    let historyRoomID = byHistory ? args["room_id"] as? String : nil
+    let openChat = isOpenHistoryRoom(historyRoomID)
+    let linkTitle = try validatedLinkTitle(args["link_title"], primary: title, historyRoomID: historyRoomID)
     let expected = (args["members"] as? [String] ?? []).sorted()
     let candidateMembers = args["candidate_members"] as? [String]
+    func isCandidateTitle(_ observed: String) -> Bool {
+        matchesCandidateTitle(observed, title, candidateMembers, linkTitle: linkTitle)
+    }
     let app = try kakaoTalkApp()
     let root = AXUIElementCreateApplication(app.processIdentifier)
     func windows() -> [AXUIElement] { appWindows(root) }
@@ -971,6 +1099,19 @@ do {
         }
         return room
     }
+    func titledWindows() -> [AXUIElement] {
+        windows().filter { isCandidateTitle(string($0, "AXTitle")) }
+    }
+    func hasTitledWindow(phase: String) throws -> Bool {
+        let visible = titledWindows()
+        if byHistory && visible.count > 1 {
+            let duplicate = Identity.duplicateTitle.rawValue
+            identityCheck = ["identity_check": ["phase": phase, "resolution": duplicate, "rounds": 1,
+                                                "candidate_states": visible.prefix(100).map { _ in duplicate }]]
+            throw NSError(domain: duplicate, code: 1)
+        }
+        return !visible.isEmpty
+    }
     func candidates() -> [(AXUIElement, Identity)] {
         if selfChat {
             return windows().filter { string($0, "AXTitle") == title }.map { window in
@@ -980,7 +1121,7 @@ do {
                                                 sendButtonCount: sendButtons(window).count))
             }
         }
-        let titled = windows().filter { matchesCandidateTitle(string($0, "AXTitle"), title, candidateMembers) }
+        let titled = titledWindows()
         if byHistory { return historyCandidates(titled) { classifyByHistory(evidence($0), anchors) } }
         return titled.map { ($0, classify(evidence($0), expected, anchors)) }
     }
@@ -1010,7 +1151,7 @@ do {
     var settlement: Settlement<AXUIElement>?
     if selfChat {
         settlement = settle(IdentityBudget.openedChat, phase: "self_chat", until: preflightDeadline)
-    } else if windows().contains(where: { matchesCandidateTitle(string($0, "AXTitle"), title, candidateMembers) }) {
+    } else if try hasTitledWindow(phase: "open_window") {
         settlement = settle(IdentityBudget.openWindow, phase: "open_window", until: preflightDeadline)
     }
     try refuseTerminal(settlement)
@@ -1032,32 +1173,37 @@ do {
         restoredSearch = (search, string(search, "AXValue"))
         // A real edit event refreshes KakaoTalk results; AXValue alone does not.
         try editSearch(search, candidateMembers?.first ?? title)
-        func matchingRows() -> [AXUIElement] {
-            children(main).filter { string($0, "AXRole") == "AXScrollArea" }.flatMap { children($0) }
-                .filter { string($0, "AXRole") == "AXTable" }.flatMap { children($0) }
-                .filter { row in string(row, "AXRole") == "AXRow" && children(row).flatMap({ children($0) }).contains(where: { string($0, "AXIdentifier") == "_NS:40" && matchesCandidateTitle(string($0, "AXValue"), title, candidateMembers) }) }
+        var polls = 0
+        func matchingRows() throws -> ChatSearch<AXUIElement> {
+            try require(Date() < preflightDeadline, "identity_check_deadline")
+            let scan = ChatSearch(children(main), children: children, role: { string($0, "AXRole") },
+                                  identifier: { string($0, "AXIdentifier") }, value: { string($0, "AXValue") }) {
+                matchesSearchRow($0, openChat: openChat, accepts: isCandidateTitle)
+            }
+            polls += 1
+            watchdog.observeSearch(scan.stats(polls: polls))
+            if let failure = scan.failure(history: byHistory, polling: true) {
+                throw NSError(domain: failure, code: 1)
+            }
+            return scan
         }
-        var count = 0
+        var scan = try matchingRows()
         var stable = 0
-        for _ in 0..<20 {
-            try require(Date() < preflightDeadline, "identity_check_deadline")
-            let current = matchingRows().count
-            try require(!byHistory || current <= 1, "duplicate_title_window")
-            stable = current > 0 && current == count ? stable + 1 : 0
-            count = current
-            if stable >= 2 { break }
+        while polls < 20 && stable < 2 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            let previous = scan.matches.count
+            scan = try matchingRows()
+            stable = previous > 0 && previous == scan.matches.count ? stable + 1 : 0
         }
-        try require(count > 0 && count <= (byHistory ? 1 : 10), "ambiguous_chat_candidates")
+        if let failure = scan.failure(history: byHistory) { throw NSError(domain: failure, code: 1) }
+        let count = scan.matches.count
         for index in 0..<count {
-            try require(Date() < preflightDeadline, "identity_check_deadline")
-            let rows = matchingRows()
+            let rows = try matchingRows().matches
             try require(rows.count == count, "chat_list_changed")
-            let rowTitle = children(rows[index]).flatMap { children($0) }.first { string($0, "AXIdentifier") == "_NS:40" }.map { string($0, "AXValue") } ?? ""
+            let (row, rowTitle) = rows[index]
             try require(AXUIElementPerformAction(main, kAXRaiseAction as CFString) == .success, "chat_list_raise_failed")
             app.activate()
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            let row = rows[index]
             guard let parent = attr(row, "AXParent") else { throw NSError(domain: "chat_table_unavailable", code: 1) }
             let table = parent as! AXUIElement
             try require(string(table, "AXRole") == "AXTable", "chat_table_unavailable")
@@ -1072,8 +1218,10 @@ do {
             var loaded = false
             for _ in 0..<20 {
                 try require(Date() < preflightDeadline, "identity_check_deadline")
-                loaded = windows().contains { window in
-                    string(window, "AXTitle") == rowTitle
+                if byHistory {
+                    loaded = try hasTitledWindow(phase: "opened_chat")
+                } else {
+                    loaded = windows().contains { string($0, "AXTitle") == rowTitle }
                 }
                 if loaded { break }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))

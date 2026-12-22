@@ -43,6 +43,22 @@ def file_hash(payload):
 PART_STATES = ('pending', 'attempting', 'confirmed', 'failed', 'unknown')
 
 
+def safe_search_stats(stats):
+    if not isinstance(stats, dict):
+        return {}
+    return {key: value for key, value in stats.items()
+            if key in ('polls', 'tables', 'rows', 'titled_rows', 'matches')
+            and type(value) is int and 0 <= value <= 10000}
+
+
+LOG_SAFE_WORD = r'[A-Za-z][A-Za-z0-9_]{0,99}'
+
+
+def safe_restore_error(detail):
+    return {key: detail[key] for key, pattern in (('code', LOG_SAFE_WORD), ('reason', r'[a-z][a-z0-9_]{0,99}'))
+            if isinstance(detail.get(key), str) and re.fullmatch(pattern, detail[key])}
+
+
 def sized_digest(source):
     fields = {}
     if type(source.get('bytes')) is int and source['bytes'] >= 0:
@@ -449,6 +465,13 @@ class Journal:
                                    'desktop_unlocked_for_send', 'desktop_restored_locked') and type(value) in (bool, type(None))}
                 if observation.get('input_observation') in ('empty', 'unchanged', 'changed', 'unreadable'):
                     safe['input_observation'] = observation['input_observation']
+                stats = safe_search_stats(observation.get('search_stats'))
+                if stats:
+                    safe['search_stats'] = stats
+                if isinstance(observation.get('trace_id'), str) and re.fullmatch(r'[0-9a-f]{32}', observation['trace_id']):
+                    safe['trace_id'] = observation['trace_id']
+                if isinstance(observation.get('desktop_restore_error'), dict):
+                    safe['desktop_restore_error'] = safe_restore_error(observation['desktop_restore_error'])
                 diagnostics = observation.get('identity_check')
                 if isinstance(diagnostics, dict):
                     safe['identity_check'] = {key: value for key, value in diagnostics.items()

@@ -129,6 +129,82 @@ class LargeRoomSendTests(unittest.TestCase):
         self.reader.db.execute("UPDATE NTChatRoom SET chatName='합성 오픈채팅' WHERE chatId=22")
         self.assert_stopped_before_helper('ambiguous_room_title')
 
+    def named_open_room(self):
+        self.reader.db.execute("UPDATE NTChatRoom SET chatName='달빛', activeMembersCount=484, displayMemberIds=? WHERE chatId=77",
+                               (plistlib.dumps(list(range(2, 22))),))
+        self.reader.db.execute('UPDATE NTOpenLink SET linkName=? WHERE linkId=5',
+                               (unicodedata.normalize('NFD', '달빛 독서 모임'),))
+
+    def test_history_route_keeps_primary_title_and_exact_open_link(self):
+        self.named_open_room()
+        result, session, _ = self.run_send()
+        self.assertEqual(result['state'], 'submitted')
+        self.assertEqual(session.request['identity'], 'history')
+        self.assertEqual(session.request['title'], '달빛')
+        self.assertEqual(session.request.get('link_title'), '달빛 독서 모임')
+        self.assertCountEqual(session.request['identity_anchors'], ANCHORS)
+
+    def test_open_link_is_not_a_caller_supplied_search_term(self):
+        self.named_open_room()
+        with self.assertRaisesRegex(ValueError, 'room_title_hint_unsupported_for_large_room'):
+            recipient(self.reader, ROOM, title_hint='달빛 독서 모임')
+        self.reader.db.execute("UPDATE NTChatRoom SET chatName='달빛 독서 모임' WHERE chatId=77")
+        self.assertNotIn('link_title', recipient(self.reader, ROOM))
+
+    def test_hidden_link_title_on_other_room_blocks_primary_or_alias(self):
+        self.named_open_room()
+        self.reader.db.execute("UPDATE NTChatRoom SET chatName='가상 별명', linkId=6 WHERE chatId=22")
+        self.reader.db.execute("INSERT INTO NTOpenLink VALUES(6,'교체 예정')")
+        for title in ('달빛', '달빛 독서 모임'):
+            with self.subTest(title=title):
+                self.reader.db.execute('UPDATE NTOpenLink SET linkName=? WHERE linkId=6', (unicodedata.normalize('NFD', title),))
+                with self.assertRaisesRegex(ValueError, 'ambiguous_room_title'):
+                    recipient(self.reader, ROOM)
+
+    def test_alias_colliding_with_other_display_name_stops_before_helper(self):
+        self.named_open_room()
+        self.reader.db.execute("UPDATE NTUser SET displayName='달빛 독서 모임' WHERE userId=3")
+        self.assert_stopped_before_helper('ambiguous_room_title')
+
+    def test_link_rename_under_unchanged_display_name_stops_before_submit(self):
+        self.named_open_room()
+        def rename():
+            self.reader.db.execute("UPDATE NTOpenLink SET linkName='달빛 영화 모임' WHERE linkId=5")
+        result, session, _ = self.run_send(on_request=rename)
+        self.assertEqual(session.commands, [])
+        self.assertEqual(result['state'], 'not_submitted')
+
+    def test_new_alias_collision_stops_before_submit(self):
+        self.named_open_room()
+        def collide():
+            self.reader.db.execute("UPDATE NTChatRoom SET chatName='달빛 독서 모임' WHERE chatId=22")
+        result, session, _ = self.run_send(on_request=collide)
+        self.assertEqual(session.commands, [])
+        self.assertEqual(result['error']['reason'], 'ambiguous_room_title')
+
+    def test_search_failure_keeps_only_bounded_numeric_stats_in_response_and_status(self):
+        session = Session(self.deliver_bundle)
+        stats = {'polls': 20, 'tables': 1, 'rows': 4, 'titled_rows': 3, 'matches': 0}
+        session.lines = [json.dumps({'submission_attempted': False, 'error': 'no_matching_chat_candidates',
+                                     'search_stats': {**stats, 'title': 'private', 'unknown': 42, 'elapsed_ms': True}})]
+        with patch('native_send.subprocess.Popen', return_value=session):
+            result = send(self.reader, self.args)
+        self.assertEqual(session.commands, [])
+        self.assertEqual((result['state'], result['submission_attempted']), ('not_submitted', False))
+        self.assertEqual(result.get('search_stats'), stats)
+        status = execute(self.reader, 'kakao_check_send', self.args)
+        self.assertEqual(status['failure']['reason'], 'no_matching_chat_candidates')
+        self.assertEqual(status['native_observation']['search_stats'], stats)
+
+    def test_bad_search_counts_never_reach_status(self):
+        session = Session(self.deliver_bundle)
+        stats = {'polls': True, 'tables': -1, 'rows': 10001, 'titled_rows': 'private', 'matches': 1.5}
+        session.lines = [json.dumps({'submission_attempted': False, 'error': 'chat_search_timeout', 'search_stats': stats})]
+        with patch('native_send.subprocess.Popen', return_value=session):
+            result = send(self.reader, self.args)
+        self.assertNotIn('search_stats', result)
+        self.assertNotIn('search_stats', execute(self.reader, 'kakao_check_send', self.args)['native_observation'])
+
     def test_room_without_exclusive_history_stops_before_opening_any_window(self):
         self.reader.db.execute("INSERT INTO NTChatMessage SELECT 22,logId+100,0,authorId,1,message,0,'{}' FROM NTChatMessage WHERE chatId=77")
         self.assert_stopped_before_helper('room_identity_evidence_insufficient')

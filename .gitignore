@@ -1,7 +1,7 @@
 node_modules/
 .venv/
 dist/
-bin/
+/bin/
 __pycache__/
 *.pyc
 .DS_Store
@@ -29,3 +29,4 @@ downloads/
 media/
 transcripts/
 tunnel/
+/target/
